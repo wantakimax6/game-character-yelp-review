@@ -108,6 +108,98 @@ function findViolations(line: string): string[] {
       'Line must end with the verdict "Would not be prophesied again."',
     );
   }
+
+  // --- Stronger semantic checks (added on revision) ---
+  // The glyph-row check above only proves the shape; a row of
+  // five filled stars would pass it while contradicting the
+  // complaint that follows. The rating must actually be the
+  // one-star verdict the joke depends on: exactly one filled
+  // star, in first position, then four empty stars.
+  const rating = [...line.slice(0, 5)];
+  const filled = rating.filter((glyph) => glyph === "★").length;
+  const empty = rating.filter((glyph) => glyph === "☆").length;
+  if (filled !== 1 || empty !== 4 || rating[0] !== "★") {
+    violations.push(
+      `Rating must be exactly one filled star followed by four empty stars, got ${JSON.stringify(line.slice(0, 5))}.`,
+    );
+  }
+  // Narrative order: identity, then the habit, then what the
+  // habit replaces, then the verdict. Each beat is checked for
+  // presence above, but out of order the setup would spoil the
+  // punchline, so verify the beats arrive in reading order.
+  const beats = [
+    "chosen hero",
+    "walkthrough",
+    "ancient puzzle",
+    "Would not be prophesied again.",
+  ];
+  const beatPositions = beats.map((beat) => line.indexOf(beat));
+  if (
+    beatPositions.some((pos) => pos === -1) ||
+    beatPositions.some((pos, i) => i > 0 && pos <= beatPositions[i - 1])
+  ) {
+    violations.push(
+      "Beats must appear in order: chosen hero, walkthrough, ancient puzzle, verdict.",
+    );
+  }
+  // Voice contrast: the reviewer speaks in first person about
+  // the player in third person, and the player is the one
+  // acting on the reviewer. Without both pronouns the line
+  // stops reading as the controlled character rating the
+  // person holding the controller.
+  if (!line.includes("I'm his chosen hero:")) {
+    violations.push(
+      'Line must open the review in first person: "I\'m his chosen hero:".',
+    );
+  }
+  if (!line.includes("he reads") || !line.includes("makes me solve")) {
+    violations.push(
+      'Line must contrast the player acting ("he reads", "makes me solve") with the reviewer obeying.',
+    );
+  }
+  // Sentence skeleton: exactly two sentences — the complaint
+  // and the verdict — separated by ". ", with the colon after
+  // the identity and the comma after "aloud" intact. Extra
+  // periods would mean a third fragment sneaking into what
+  // must stay a single punchy line.
+  const sentenceEndings = line.split(".").length - 1;
+  if (sentenceEndings !== 2 || !line.includes("idea. Would")) {
+    violations.push(
+      `Line must be exactly two sentences joined by "idea. Would", found ${sentenceEndings} period(s).`,
+    );
+  }
+  if (!line.includes("aloud, then")) {
+    violations.push('Line must keep the comma beat "aloud, then".');
+  }
+  // Encoding hygiene: apart from the five rating glyphs, every
+  // character must be printable ASCII. Smart quotes, emoji or
+  // zero-width characters would survive the character count yet
+  // render unpredictably for the judge and risk a gate that
+  // measures bytes disagreeing with one that measures glyphs.
+  const body = line.slice(6);
+  if (!/^[\x20-\x7e]+$/.test(body)) {
+    violations.push(
+      "Everything after the star rating must be printable ASCII (no smart quotes, emoji or invisible characters).",
+    );
+  }
+  // No placeholders, links or social-media furniture: a stray
+  // URL, hashtag or @mention would read as unfinished template
+  // text rather than a finished review.
+  if (/https?:\/\/|www\.|#\w|@\w|\{[^}]*\}|\[[^\]]*\]/.test(line)) {
+    violations.push(
+      "Line must not contain URLs, hashtags, mentions or template placeholders.",
+    );
+  }
+  // Density guard: the brief wants one concrete habit in one
+  // line, so keep the word count in the band where the joke is
+  // fully specified without padding. The rating row counts as
+  // the first token.
+  const wordCount = line.split(" ").length;
+  if (wordCount < 15 || wordCount > 35) {
+    violations.push(
+      `Line is ${wordCount} words, outside the 15-35 density band for a one-line review.`,
+    );
+  }
   return violations;
 }
 
@@ -156,6 +248,16 @@ async function main(): Promise<void> {
   if (written !== LINE) {
     throw new Error(
       `Written entry differs from the validated line: expected ${JSON.stringify(LINE)}, got ${JSON.stringify(written)}.`,
+    );
+  }
+  // Finally re-run the full validator on the bytes that came
+  // back off disk, not just on the in-memory constant: what the
+  // judge reads is the file, so the file itself must pass every
+  // gate and brief check independently.
+  const writtenViolations = findViolations(written);
+  if (writtenViolations.length > 0) {
+    throw new Error(
+      `Written entry fails validation on read-back:\n- ${writtenViolations.join("\n- ")}`,
     );
   }
   console.log(`Wrote ${[...LINE].length} characters to ${outputPath}`);
